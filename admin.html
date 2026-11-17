@@ -36,6 +36,9 @@
   .bal { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: baseline; padding: 8px 12px; border-radius: 8px; background: #f1f5fb; margin-top: 6px; }
   .bal .big { font-size: 20px; font-weight: 700; color: var(--accent); }
   .bal .note { font-size: 13px; color: var(--sub); }
+  .bal .yr { font-size: 14px; font-weight: 700; padding: 2px 10px; border-radius: 999px; }
+  .bal .yr.ok { background: #dcfce7; color: #15803d; }
+  .bal .yr.ng { background: #ffedd5; color: #c2410c; }
   details.fold { margin-top: 12px; border: 1px solid var(--line); border-radius: 10px; }
   details.fold > summary { cursor: pointer; padding: 10px 14px; font-weight: 600; list-style: none; display: flex; align-items: center; gap: 8px; }
   details.fold > summary::-webkit-details-marker { display: none; }
@@ -279,11 +282,31 @@ async function loadLeaves() {
 
 // 有給の残り（入社日がある人だけ）
 async function loadBalances() {
-  try { renderBalances(await server('getLeaveBalances', pin)); }
+  try {
+    const list = await server('getLeaveBalances', pin);
+    // 付与日から1年で使った日数を出すため、その期間にかかる年の有給を読む
+    const years = new Set();
+    for (const b of list) { const p = leavePeriod(b); if (p) { years.add(p.start.slice(0, 4)); years.add(p.end.slice(0, 4)); } }
+    const all = [];
+    for (const y of years) all.push(...await server('getLeaves', pin, y));
+    renderBalances(list, all);
+  }
   catch (e) { $('lvBal').textContent = '残りを読めませんでした：' + (e.message || e); }
 }
 
-function renderBalances(list) {
+// 今の付与期間（直近の付与日〜次の付与日の前日）。まだ1回ももらっていなければ null
+function leavePeriod(b) {
+  if (!b.hire || !b.next) return null;
+  const n = b.next.date.split('/').map(Number);
+  const s = new Date(n[0] - 1, n[1] - 1, n[2]);
+  const e = new Date(n[0], n[1] - 1, n[2] - 1);
+  const f = d => d.getFullYear() + '/' + pad(d.getMonth() + 1) + '/' + pad(d.getDate());
+  const start = f(s);
+  if (start <= b.hire) return null;
+  return { start, end: f(e) };
+}
+
+function renderBalances(list, allLeaves = []) {
   const box = $('lvBal'); box.innerHTML = '';
   const md = s => { const p = s.split('/').map(Number); return `${p[0]}/${p[1]}/${p[2]}`; };
   const rows = list.filter(b => b.hire);
@@ -294,11 +317,20 @@ function renderBalances(list) {
     const parts = [`入社 ${md(b.hire)}`, `これまでに使った ${b.used}日`];
     if (b.expire && b.expire.length) parts.push(b.expire.map(x => `${x.days}日は ${md(x.date)} で消える`).join('・'));
     if (b.next) parts.push(`次は ${md(b.next.date)} に ${b.next.days}日`);
-    div.innerHTML = `<b></b><span class="big"></span><span class="note"></span>`;
+    div.innerHTML = `<b></b><span class="big"></span><span class="yr"></span><span class="note"></span>`;
     div.children[0].textContent = b.name;
     div.children[1].textContent = left;
     if (b.remain < 0) div.children[1].style.color = 'var(--ng)';
-    div.children[2].textContent = parts.join('　/　');
+    // 付与日から1年で使った日数（年5日取らせる義務の確認）
+    const yr = div.children[2], p = leavePeriod(b);
+    if (p) {
+      const used = allLeaves.filter(l => l.id === b.id && l.date >= p.start && l.date <= p.end).reduce((s, l) => s + l.days, 0);
+      const span = `${md(p.start)}〜${md(p.end)}`;
+      yr.textContent = used >= 5 ? `${span}：${used}日使用 ✓` : `${span}：${used}日使用（あと${5 - used}日）`;
+      yr.className = 'yr ' + (used >= 5 ? 'ok' : 'ng');
+      yr.title = `有給が出た日（${md(p.start)}）から1年で使った日数。年5日取らせる義務の確認用`;
+    } else yr.remove();
+    div.lastChild.textContent = parts.join('　/　');
     box.appendChild(div);
   }
 }
