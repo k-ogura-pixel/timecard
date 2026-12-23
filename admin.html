@@ -118,7 +118,7 @@
       <div style="color:var(--sub);font-size:14px">顔の登録はカメラが要るので、iPadの「⚙ 管理」から行ってください。</div>
       <details class="fold" id="empFold">
         <summary>登録している人の一覧 <span class="cnt" id="empCount"></span></summary>
-        <div class="inner"><table><tbody id="emps"></tbody></table></div>
+        <div class="inner"><table><tbody id="emps"></tbody></table><div id="empMsg" class="msg"></div></div>
       </details>
     </div>
 
@@ -171,6 +171,12 @@ const mock = (() => {
     deleteLeave(p, row, ts, year) { leaves.splice(row - 2, 1); return this.getLeaves(p, year); },
     getLeaveBalances: () => [{ id: '1', name: 'テスト太郎', hire: '2025/11/05', used: 8.5, remain: 1.5, next: { date: '2027/05/05', days: 11 }, expire: [{ date: '2028/05/05', days: 1.5 }] },
                              { id: '2', name: 'テスト花子', hire: '', used: 0 }],
+    updateEmployee(p, id, newId, newName) {
+      if (emps.some(x => x.id !== id && (x.id === newId || x.name === newName))) throw new Error('もう使われています');
+      const fix = l => l.filter(x => x.id === id).map(x => Object.assign(x, { id: newId, name: newName })).length;
+      const r = fix(log), v = fix(leaves); fix(emps);
+      return { employees: emps, records: r, leaves: v };
+    },
     deleteEmployee(p, id) { emps = emps.filter(x => x.id !== id); return emps; }
   };
 })();
@@ -405,8 +411,12 @@ function setEmployees(list) {
   for (const e of employees) {
     const tr = document.createElement('tr');
     const n = tr.appendChild(document.createElement('td')); n.textContent = e.name;
+    const idTag = n.appendChild(document.createElement('span')); idTag.className = 'note'; idTag.textContent = '　社員ID ' + e.id;
+    idTag.style.cssText = 'font-size:13px;color:var(--sub)';
     const c = tr.appendChild(document.createElement('td')); c.className = 'note'; c.textContent = '顔データ ' + e.descriptors.length + '件';
     const b = tr.appendChild(document.createElement('td')); b.style.textAlign = 'right';
+    const edit = document.createElement('button'); edit.textContent = '編集'; edit.style.marginRight = '8px'; b.appendChild(edit);
+    edit.onclick = () => editEmployee(tr, e);
     const del = document.createElement('button'); del.className = 'red'; del.textContent = '削除'; b.appendChild(del);
     del.onclick = async () => {
       if (!confirm(e.name + ' さんを削除しますか？（打刻の記録は残ります）')) return;
@@ -414,6 +424,32 @@ function setEmployees(list) {
     };
     tb.appendChild(tr);
   }
+}
+
+function empMsg(text, err) { $('empMsg').textContent = text; $('empMsg').className = 'msg' + (err ? ' err' : ''); }
+
+// 名前・社員IDを直す（過去の打刻と有給も一緒に直る）
+function editEmployee(tr, e) {
+  empMsg('');
+  tr.innerHTML = '<td colspan="3"><div class="bar"><label>名前 <input class="nm"></label><label>社員ID <input class="no" inputmode="numeric" style="width:90px"></label>'
+    + '<button class="ok">保存</button><button class="gray ng">やめる</button></div></td>';
+  const nm = tr.querySelector('.nm'), no = tr.querySelector('.no'), ok = tr.querySelector('.ok'), cancel = tr.querySelector('.ng');
+  nm.value = e.name; no.value = e.id; nm.focus();
+  cancel.onclick = () => setEmployees(employees);
+  ok.onclick = async () => {
+    const name = nm.value.trim(), id = no.value.normalize('NFKC').trim();
+    if (!name) return empMsg('名前を入れてください', true);
+    if (!/^[1-9]\d{0,5}$/.test(id)) return empMsg('社員IDは数字で入れてください', true);
+    if (name === e.name && id === e.id) return setEmployees(employees);
+    if (!confirm(`${e.name}（社員ID ${e.id}）\n　↓\n${name}（社員ID ${id}）\n\nに直しますか？ 過去の打刻と有給の名前・社員IDも一緒に直ります。`)) return;
+    ok.disabled = cancel.disabled = true; empMsg('直しています…');
+    try {
+      const res = await server('updateEmployee', pin, e.id, id, name);
+      setEmployees(res.employees);
+      empMsg(`${name} さん（社員ID ${id}）に直しました（打刻 ${res.records}件・有給 ${res.leaves}件も直しました）`);
+      loadRecords(); loadLeaves();
+    } catch (err) { ok.disabled = cancel.disabled = false; empMsg('エラー：' + (err.message || err), true); }
+  };
 }
 
 $('key').value = stored(KEY_STORE);
