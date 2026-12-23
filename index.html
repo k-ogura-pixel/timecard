@@ -83,6 +83,15 @@
   #admin .rec .nm { flex: 1 1 90px; font-size: 18px; }
   #admin .rec small { flex-basis: 100%; color: var(--sub); font-size: 13px; }
   #admin .rec button, #admin .addrow button { padding: 8px 14px; font-size: 16px; }
+  /* 顔の撮影中：管理の窓を隠して、カメラを全画面に出す */
+  #shotInfo { display: none; }
+  body.shooting #admin { visibility: hidden; }
+  body.shooting .cam { position: fixed; inset: 0; z-index: 26; border-radius: 0; aspect-ratio: auto; }
+  body.shooting .cam video { object-fit: contain; }
+  body.shooting #shotInfo { display: block; position: absolute; left: 0; right: 0; bottom: 0; padding: 18px 24px 28px;
+    background: rgba(15,23,42,.85); text-align: center; }
+  #shotName { font-size: 28px; font-weight: 700; }
+  #shotMsg { font-size: 24px; margin-top: 6px; color: #fde68a; }
   #recMsg { margin-top: 8px; font-size: 16px; min-height: 22px; color: #fde68a; }
 </style>
 </head>
@@ -95,7 +104,8 @@
       <div><div id="clock">--:--</div><div id="date"></div></div>
       <button class="gear" onclick="openAdmin()">⚙ 管理</button>
     </header>
-    <div class="cam"><video id="video" autoplay muted playsinline></video><div class="frame"></div></div>
+    <div class="cam"><video id="video" autoplay muted playsinline></video><div class="frame"></div>
+      <div id="shotInfo"><div id="shotName"></div><div id="shotMsg"></div><div class="progress"><div id="shotBar"></div></div></div></div>
   </div>
   <div class="right">
     <div id="who">カメラに顔を向けてください</div>
@@ -280,7 +290,7 @@ function tick() {
   if (d.toDateString() !== lastDay) {   // 日付が変わったら今日の打刻を読み直す
     lastDay = d.toDateString();
     renderStatus(); renderLog();
-    if ($('loading').style.display === 'none') server('getInitData').then(r => setToday(r.today)).catch(() => {});
+    if ($('loading').style.display === 'none') server('getInitData').then(r => { if (!paused) setEmployees(r.employees); setToday(r.today); }).catch(() => {});
   }
   $('clock').textContent = d.toTimeString().slice(0, 8);
   $('date').textContent = `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日（${'日月火水木金土'[d.getDay()]}）`;
@@ -355,6 +365,10 @@ async function doPunch(type) {
     if (res.ok) showToast(`${res.name} さん`, `${res.time}　${KANA[res.type]} しました`, true, res.missed);
     else showToast('きろく していません', res.msg.replace(/出勤|退勤/g, t => KANA[t]), false);
   } catch (e) {
+    if (/社員が見つかりません/.test(e.message)) {   // PCの管理画面で社員IDが直された：名簿を読み直してもう一度押してもらう
+      try { const r = await server('getInitData'); setEmployees(r.employees); setToday(r.today); } catch (_) {}
+      return showToast('もういちど おしてください', 'なまえの とうろくが かわりました', false);
+    }
     showToast('エラー', String(e.message || e), false);
   }
 }
@@ -553,21 +567,31 @@ async function startRegister() {
   const name = $('regName').value.trim();
   if (!name) { $('regMsg').textContent = '名前を入れてください'; return; }
   $('regBtn').disabled = true;
+  $('regName').blur();   // iPadのキーボードを閉じる
   const shots = [];
   let tries = 0;
-  while (shots.length < SHOTS && tries < 40) {
-    tries++;
-    const r = await detect();
-    if (r) {
-      shots.push(Array.from(r.descriptor, v => Math.round(v * 10000) / 10000));
-      $('regMsg').textContent = `撮影 ${shots.length} / ${SHOTS}　少し顔の向きを変えてください`;
-      $('regBar').style.width = (shots.length / SHOTS * 100) + '%';
-      await new Promise(res => setTimeout(res, 700));
-    } else {
-      $('regMsg').textContent = '顔が見つかりません。カメラの正面に来てください';
-      await new Promise(res => setTimeout(res, 300));
+  const say = t => { $('regMsg').textContent = t; $('shotMsg').textContent = t; };
+  $('shotName').textContent = name + ' さんの顔を撮影します';
+  $('shotBar').style.width = '0';
+  say('カメラの正面に顔を向けてください');
+  document.body.classList.add('shooting');   // 管理の窓を隠してカメラを全画面に
+  try {
+    await new Promise(res => setTimeout(res, 1500));   // 自分の顔の位置を合わせる時間
+    while (shots.length < SHOTS && tries < 40) {
+      tries++;
+      const r = await detect();
+      if (r) {
+        shots.push(Array.from(r.descriptor, v => Math.round(v * 10000) / 10000));
+        say(`撮影 ${shots.length} / ${SHOTS}　少し顔の向きを変えてください`);
+        $('regBar').style.width = $('shotBar').style.width = (shots.length / SHOTS * 100) + '%';
+        await new Promise(res => setTimeout(res, 700));
+      } else {
+        say('顔が見つかりません。カメラの正面に来てください');
+        await new Promise(res => setTimeout(res, 300));
+      }
     }
-  }
+  } catch (e) { console.error(e); }
+  document.body.classList.remove('shooting');
   if (shots.length < SHOTS) {
     $('regMsg').textContent = '撮影できませんでした。明るい場所でもう一度お試しください';
   } else {
